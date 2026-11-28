@@ -117,5 +117,8 @@ try:
                 if sam3_backend.is_loaded():
                     sam3_backend.unload_model()
 
-except Exception:
+except ImportError:
+    pass
+except Exception as exc:
+    print(f"[SAM3 Mask Studio] Warning: failed to register SAM3AutoMaskScript: {exc}", flush=True)
     pass

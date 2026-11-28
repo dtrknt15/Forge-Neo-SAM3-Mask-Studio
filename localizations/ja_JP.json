@@ -149,5 +149,19 @@
   "status.layers_zip_exported": "レイヤーZIPを書き出しました: {path} ({count} レイヤー)",
   "status.batch_cancelling": "バッチ処理の中断をリクエストしました...",
   "status.batch_cancelled": "バッチ中断: {processed} 件保存（スキップ: {skipped}, 空: {empty}, エラー: {errors}） -> {out_dir}",
-  "status.batch_complete_resumed": "バッチ処理完了: {processed} 件保存（既存スキップ: {skipped}, 空: {empty}, エラー: {errors}） -> {out_dir}"
+  "status.batch_complete_resumed": "バッチ処理完了: {processed} 件保存（既存スキップ: {skipped}, 空: {empty}, エラー: {errors}） -> {out_dir}",
+  "Magic Wand: Add": "マジックワンド: 追加",
+  "Magic Wand: Exclude": "マジックワンド: 除外",
+  "Wand Tolerance": "許容値 (Tolerance)",
+  "Contiguous Only": "隣接領域のみ",
+  "Send to img2img": "img2img へ転送",
+  "LaMa Clean (Erase)": "LaMa 消去 (Cleaner)",
+  "LaMa Mask Dilate (px)": "LaMa マスク拡張 (px)",
+  "Alpha Matting (Trimap Radius)": "アルファマッティング (境界半径)",
+  "status.wand_applied": "{mode} を適用しました ({x}, {y} / 許容値: {tol})",
+  "status.alpha_matting_applied": "アルファマッティングを適用しました (半径: {radius})",
+  "status.sent_to_img2img": "img2img へ画像を転送しました ({width}x{height})",
+  "status.sent_to_img2img_unloaded": "img2img へ転送し、SAM3 モデルをアンロードしました ({width}x{height})",
+  "status.lama_applied": "LaMa 消去を適用しました ({width}x{height}) — Ctrl+Z で元に戻せます",
+  "status.lama_error": "LaMa 推論エラー: {error}"
 }

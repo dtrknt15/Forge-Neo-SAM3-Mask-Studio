@@ -149,16 +149,115 @@
       const baseEl = root.querySelector("#img_inpaint_base");
       const maskEl = root.querySelector("#img_inpaint_mask");
       if (baseEl && maskEl) {
-        setFileInput(
-          baseEl,
-          new File([b64ToBlob(imgB64)], "sam3_inpaint_init.png", { type: "image/png" })
-        );
-        setFileInput(
-          maskEl,
-          new File([b64ToBlob(maskB64)], "sam3_inpaint_mask.png", { type: "image/png" })
-        );
+        const injectPair = () => {
+          setFileInput(
+            baseEl,
+            new File([b64ToBlob(imgB64)], "sam3_inpaint_init.png", { type: "image/png" })
+          );
+          setFileInput(
+            maskEl,
+            new File([b64ToBlob(maskB64)], "sam3_inpaint_mask.png", { type: "image/png" })
+          );
+        };
+        if (!baseEl.querySelector("input[type=file]") || !maskEl.querySelector("input[type=file]")) {
+          [baseEl, maskEl].forEach((el) => {
+            if (!el.querySelector("input[type=file]")) {
+              const clearBtn = el.querySelector(
+                'button[aria-label="Clear"], button[aria-label="Remove Image"], .icon-buttons button'
+              );
+              if (clearBtn) clearBtn.click();
+            }
+          });
+          setTimeout(injectPair, 80);
+        } else {
+          injectPair();
+        }
       }
     }, 100);
+    return "ok";
+  }
+
+  function focusImg2ImgTab() {
+    const root = getRoot();
+
+    function doSwitch() {
+      if (typeof switch_to_img2img_tab === "function") {
+        try {
+          switch_to_img2img_tab(0);
+          return true;
+        } catch (e) {}
+      }
+
+      try {
+        const topTabs = root.querySelector("#tabs");
+        if (topTabs) {
+          const topBtns = topTabs.querySelectorAll("button");
+          if (topBtns.length > 1) topBtns[1].click();
+        }
+      } catch (e) {}
+
+      try {
+        const mode = root.querySelector("#mode_img2img");
+        if (mode) {
+          const modeBtns = mode.querySelectorAll("button");
+          if (modeBtns.length > 0) {
+            modeBtns[0].click();
+            return true;
+          }
+        }
+      } catch (e) {}
+
+      return false;
+    }
+
+    doSwitch();
+    requestAnimationFrame(function () {
+      try {
+        doSwitch();
+      } catch (e) {}
+    });
+
+    try {
+      window.scrollTo(0, 0);
+    } catch (e) {}
+
+    return Array.from(arguments);
+  }
+
+  function injectImg2Img(payload) {
+    focusImg2ImgTab();
+    if (!payload) return "no_payload";
+    let data = payload;
+    if (typeof payload === "string") {
+      try {
+        data = JSON.parse(payload);
+      } catch (e) {
+        return "bad_json";
+      }
+    }
+    const imgB64 = data && data.image;
+    if (!imgB64) return "missing_b64";
+
+    const root = getRoot();
+    setTimeout(() => {
+      const targetEl = root.querySelector("#img2img_image");
+      let ok = false;
+      if (targetEl) {
+        ok = setFileInput(
+          targetEl,
+          new File([b64ToBlob(imgB64)], "sam3_img2img_init.png", { type: "image/png" })
+        );
+      }
+      if (!ok) {
+        const tabEl = root.querySelector("#img2img_img2img_tab") || root;
+        const ta = tabEl.querySelector(".logical_image_background textarea");
+        if (ta) {
+          ta.value = "data:image/png;base64," + imgB64;
+          ta.dispatchEvent(new Event("input", { bubbles: true }));
+          ta.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      }
+    }, 150);
     return "ok";
   }
 
@@ -909,7 +1008,7 @@
       } else if (key === "r") {
         e.preventDefault();
         resetZoom();
-      } else if (key === "1" || key === "2" || key === "3" || key === "4") {
+      } else if (key >= "1" && key <= "6") {
         const modeContainer = root.querySelector("#sam3_ms_click_mode");
         const inputs = modeContainer ? modeContainer.querySelectorAll("input[type=radio]") : null;
         const idx = Number(key) - 1;
@@ -953,6 +1052,8 @@
   if (typeof window !== "undefined") {
     window.sam3MaskStudioFocusInpaintUpload = focusInpaintUploadTab;
     window.sam3MaskStudioInjectInpaint = injectInpaintUpload;
+    window.sam3MaskStudioFocusImg2Img = focusImg2ImgTab;
+    window.sam3MaskStudioInjectImg2Img = injectImg2Img;
     window.sam3MaskStudioDownloadPng = downloadMaskedPng;
     window.sam3MaskStudioResetZoom = resetZoom;
     window.sam3MaskStudioGrabImg2Img = grabImg2ImgCanvas;

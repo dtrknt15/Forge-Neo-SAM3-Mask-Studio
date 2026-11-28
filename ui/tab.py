@@ -16,6 +16,7 @@ from ui import callbacks, presets
 def build_tab(
     inpaint_base_comp: Any = None,
     inpaint_mask_comp: Any = None,
+    img2img_image_comp: Any = None,
 ) -> gr.Blocks:
     """Construct the standalone 'SAM3 Mask' Gradio Blocks tab."""
     models_dir_display = str(sam3_backend.primary_models_dir())
@@ -203,7 +204,14 @@ def build_tab(
                 # Compact interactive controls directly under the preview image
                 with gr.Row(elem_id="sam3_ms_preview_mode_row"):
                     click_mode_radio = gr.Radio(
-                        choices=["Click Mode: Add", "Click Mode: Exclude", "Brush: Add", "Brush: Erase"],
+                        choices=[
+                            "Click Mode: Add",
+                            "Click Mode: Exclude",
+                            "Brush: Add",
+                            "Brush: Erase",
+                            "Magic Wand: Add",
+                            "Magic Wand: Exclude",
+                        ],
                         value="Click Mode: Add",
                         label="Click Mode",
                         scale=3,
@@ -228,6 +236,23 @@ def build_tab(
                         scale=1,
                         visible=False,
                         elem_id="sam3_ms_brush_hardness",
+                    )
+                    wand_tolerance_slider = gr.Slider(
+                        label="Wand Tolerance",
+                        minimum=2,
+                        maximum=100,
+                        step=1,
+                        value=24,
+                        scale=1,
+                        visible=False,
+                        elem_id="sam3_ms_wand_tolerance",
+                    )
+                    wand_contiguous_chk = gr.Checkbox(
+                        label="Contiguous Only",
+                        value=True,
+                        scale=1,
+                        visible=False,
+                        elem_id="sam3_ms_wand_contiguous",
                     )
                 with gr.Row(elem_id="sam3_ms_refine_row"):
                     refine_mode_chk = gr.Checkbox(
@@ -311,6 +336,16 @@ def build_tab(
                             variant="primary",
                             elem_id="sam3_ms_send_inpaint_btn",
                         )
+                        send_img2img_btn = gr.Button(
+                            "Send to img2img",
+                            elem_id="sam3_ms_send_img2img_btn",
+                        )
+                        lama_clean_btn = gr.Button(
+                            "LaMa Clean (Erase)",
+                            variant="secondary",
+                            elem_id="sam3_ms_lama_clean_btn",
+                        )
+                    with gr.Row():
                         download_png_btn = gr.Button(
                             "Download Masked PNG",
                             elem_id="sam3_ms_download_png_btn",
@@ -318,6 +353,14 @@ def build_tab(
                         export_layers_zip_btn = gr.Button(
                             "Export Layers (ZIP)",
                             elem_id="sam3_ms_export_layers_btn",
+                        )
+                        lama_dilate_slider = gr.Slider(
+                            label="LaMa Mask Dilate (px)",
+                            minimum=0,
+                            maximum=24,
+                            step=1,
+                            value=4,
+                            elem_id="sam3_ms_lama_dilate",
                         )
                     auto_unload_chk = gr.Checkbox(
                         label="Auto-unload SAM3 model after sending to Inpaint",
@@ -395,6 +438,15 @@ def build_tab(
                     scale=1,
                     elem_id="sam3_ms_edge_smooth_slider",
                 )
+                alpha_matting_slider = gr.Slider(
+                    label="Alpha Matting (Trimap Radius)",
+                    minimum=0,
+                    maximum=24,
+                    step=1,
+                    value=0,
+                    scale=1,
+                    elem_id="sam3_ms_alpha_matting_slider",
+                )
             with gr.Row():
                 fill_holes_btn = gr.Button(
                     "Fill Holes",
@@ -419,6 +471,7 @@ def build_tab(
                 )
 
         inpaint_payload_box = gr.Textbox(visible=False, elem_id="sam3_ms_inpaint_payload")
+        img2img_payload_box = gr.Textbox(visible=False, elem_id="sam3_ms_img2img_payload")
         download_payload_box = gr.Textbox(visible=False, elem_id="sam3_ms_download_payload")
         box_payload_box = gr.Textbox(value="", visible=False, elem_id="sam3_ms_box_payload")
         brush_payload_box = gr.Textbox(value="", visible=False, elem_id="sam3_ms_brush_payload")
@@ -636,12 +689,21 @@ def build_tab(
             mode: str,
             st: callbacks.MaskStudioState,
             ckpt_name: str | None,
+            wand_tol: float,
+            wand_contig: bool,
         ):
-            return callbacks.on_preview_click(mode, st, evt=evt, ckpt_name=ckpt_name)
+            return callbacks.on_preview_click(
+                mode,
+                st,
+                evt=evt,
+                ckpt_name=ckpt_name,
+                wand_tolerance=float(wand_tol),
+                wand_contiguous=bool(wand_contig),
+            )
 
         preview_image.select(
             fn=_handle_preview_select,
-            inputs=[click_mode_radio, state, ckpt_dropdown],
+            inputs=[click_mode_radio, state, ckpt_dropdown, wand_tolerance_slider, wand_contiguous_chk],
             outputs=[preview_image, state, status_bar],
         )
         box_payload_box.change(
@@ -675,14 +737,21 @@ def build_tab(
             outputs=[preview_image, state, status_bar],
         )
 
-        def _toggle_brush_slider(mode: str):
-            is_brush = "Brush" in (mode or "") or "ブラシ" in (mode or "") or "消しゴム" in (mode or "")
-            return gr.update(visible=is_brush), gr.update(visible=is_brush)
+        def _toggle_mode_options(mode: str):
+            m = mode or ""
+            is_brush = "Brush" in m or "ブラシ" in m or "消しゴム" in m
+            is_wand = "Magic Wand" in m or "マジックワンド" in m
+            return (
+                gr.update(visible=is_brush),
+                gr.update(visible=is_brush),
+                gr.update(visible=is_wand),
+                gr.update(visible=is_wand),
+            )
 
         click_mode_radio.change(
-            fn=_toggle_brush_slider,
+            fn=_toggle_mode_options,
             inputs=[click_mode_radio],
-            outputs=[brush_size_slider, brush_hardness_slider],
+            outputs=[brush_size_slider, brush_hardness_slider, wand_tolerance_slider, wand_contiguous_chk],
         )
 
         # M4: Mask Adjustment (Grow / Shrink, Score Threshold, Invert, Clear, Undo, Reset Zoom)
@@ -704,6 +773,11 @@ def build_tab(
         edge_smooth_slider.release(
             fn=callbacks.on_edge_smooth_change,
             inputs=[edge_smooth_slider, state],
+            outputs=[preview_image, state, status_bar],
+        )
+        alpha_matting_slider.release(
+            fn=callbacks.on_alpha_matting_change,
+            inputs=[alpha_matting_slider, state],
             outputs=[preview_image, state, status_bar],
         )
         fill_holes_btn.click(
@@ -729,17 +803,34 @@ def build_tab(
 
         def _clear_ui_wrapper(st: callbacks.MaskStudioState):
             prev, new_st, chips, grow_val, msg = callbacks.on_clear_mask(st)
-            return prev, new_st, chips, grow_val, new_st.feather_px, msg
+            return prev, new_st, chips, grow_val, new_st.feather_px, new_st.alpha_matting_radius, msg
 
         clear_mask_btn.click(
             fn=_clear_ui_wrapper,
             inputs=[state],
-            outputs=[preview_image, state, active_prompts_group, grow_slider, feather_slider, status_bar],
+            outputs=[
+                preview_image,
+                state,
+                active_prompts_group,
+                grow_slider,
+                feather_slider,
+                alpha_matting_slider,
+                status_bar,
+            ],
         )
 
         def _undo_ui_wrapper(st: callbacks.MaskStudioState):
             prev, new_st, chips, grow_val, thr_val, msg = callbacks.on_undo_with_ui(st)
-            return prev, new_st, chips, grow_val, new_st.feather_px, thr_val, msg
+            return (
+                prev,
+                new_st,
+                chips,
+                grow_val,
+                new_st.feather_px,
+                new_st.alpha_matting_radius,
+                thr_val,
+                msg,
+            )
 
         undo_btn.click(
             fn=_undo_ui_wrapper,
@@ -750,6 +841,7 @@ def build_tab(
                 active_prompts_group,
                 grow_slider,
                 feather_slider,
+                alpha_matting_slider,
                 score_thr_slider,
                 status_bar,
             ],
@@ -816,6 +908,44 @@ def build_tab(
                     "}"
                 ),
             )
+
+        def _send_img2img_wrapper(st: callbacks.MaskStudioState, auto_unload: bool):
+            return callbacks.on_send_to_img2img(
+                st,
+                has_img2img_component=False,
+                auto_unload=bool(auto_unload),
+            )
+
+        send_img2img_event = send_img2img_btn.click(
+            fn=_send_img2img_wrapper,
+            inputs=[state, auto_unload_chk],
+            outputs=[status_bar, img2img_payload_box],
+        )
+        send_img2img_event.then(
+            fn=None,
+            inputs=[img2img_payload_box],
+            outputs=[],
+            js=(
+                "(payload) => {"
+                " if (window.sam3MaskStudioInjectImg2Img && payload) {"
+                "   window.sam3MaskStudioInjectImg2Img(payload);"
+                " } else if (window.sam3MaskStudioFocusImg2Img) {"
+                "   window.sam3MaskStudioFocusImg2Img();"
+                " }"
+                " return [];"
+                "}"
+            ),
+        )
+
+        lama_clean_btn.click(
+            fn=callbacks.on_lama_clean,
+            inputs=[state, lama_dilate_slider, auto_unload_chk],
+            outputs=[preview_image, state, active_prompts_group, grow_slider, status_bar],
+        ).then(
+            fn=_sync_instances_ui,
+            inputs=[state],
+            outputs=[instances_group],
+        )
 
         dl_event = download_png_btn.click(
             fn=callbacks.on_download_masked_png,

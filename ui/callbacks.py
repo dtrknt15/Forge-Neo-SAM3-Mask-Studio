@@ -16,6 +16,7 @@ import numpy as np
 from PIL import Image
 
 from i18n_helper import t
+import lama_backend
 import mask_ops
 import sam3_backend
 import sam3_downloader
@@ -64,6 +65,8 @@ class HistorySnapshot:
         feather_px: int = 0,
         edge_refine_radius: int = 0,
         edge_smooth_px: int = 0,
+        alpha_matting_radius: int = 0,
+        original_image: Image.Image | None = None,
         soft_base_mask: np.ndarray | None = None,
         refine_mode: bool = False,
         refine_points: list[tuple[int, int]] | None = None,
@@ -86,6 +89,8 @@ class HistorySnapshot:
         self.feather_px = int(feather_px)
         self.edge_refine_radius = int(edge_refine_radius)
         self.edge_smooth_px = int(edge_smooth_px)
+        self.alpha_matting_radius = int(alpha_matting_radius)
+        self.original_image = original_image
         self._soft_base_mask = _pack_mask(soft_base_mask)
         self.refine_mode = bool(refine_mode)
         self.refine_points = list(refine_points or [])
@@ -141,6 +146,7 @@ class MaskStudioState:
     feather_px: int = 0
     edge_refine_radius: int = 0
     edge_smooth_px: int = 0
+    alpha_matting_radius: int = 0
     score_threshold: float = DEFAULT_SCORE_THRESHOLD
     final_mask: np.ndarray | None = None
     base_mask: np.ndarray | None = None
@@ -181,6 +187,8 @@ class MaskStudioState:
                 feather_px=self.feather_px,
                 edge_refine_radius=self.edge_refine_radius,
                 edge_smooth_px=self.edge_smooth_px,
+                alpha_matting_radius=self.alpha_matting_radius,
+                original_image=self.original_image,
                 soft_base_mask=self.soft_base_mask,
                 refine_mode=self.refine_mode,
                 refine_points=self.refine_points,
@@ -210,6 +218,9 @@ class MaskStudioState:
             self.feather_px = int(getattr(snap, "feather_px", 0))
             self.edge_refine_radius = int(getattr(snap, "edge_refine_radius", 0))
             self.edge_smooth_px = int(getattr(snap, "edge_smooth_px", 0))
+            self.alpha_matting_radius = int(getattr(snap, "alpha_matting_radius", 0))
+            if getattr(snap, "original_image", None) is not None:
+                self.original_image = snap.original_image
             self.soft_base_mask = snap.soft_base_mask
             self.refine_mode = bool(getattr(snap, "refine_mode", False))
             self.refine_points = list(getattr(snap, "refine_points", []))
@@ -241,6 +252,7 @@ class MaskStudioState:
         self.feather_px = 0
         self.edge_refine_radius = 0
         self.edge_smooth_px = 0
+        self.alpha_matting_radius = 0
         self.history.clear()
         if self.original_image is not None:
             w, h = self.original_image.size
@@ -329,6 +341,12 @@ def get_output_mask(state: MaskStudioState) -> np.ndarray | None:
     out = base
     if state.soft_base_mask is None and int(getattr(state, "edge_smooth_px", 0)) > 0:
         out = mask_ops.apply_edge_smooth(out, state.edge_smooth_px)
+    if int(getattr(state, "alpha_matting_radius", 0)) > 0 and state.original_image is not None:
+        out = mask_ops.apply_alpha_matting(
+            state.original_image,
+            out,
+            radius=int(state.alpha_matting_radius),
+        )
     if int(state.feather_px) > 0:
         out = mask_ops.apply_feather(out, state.feather_px)
     if int(getattr(state, "edge_refine_radius", 0)) > 0 and state.original_image is not None:
@@ -823,6 +841,8 @@ def on_preview_click(
     coords: tuple[float, float] | None = None,
     display_size: tuple[int, int] | None = None,
     ckpt_name: str | None = None,
+    wand_tolerance: float = 24.0,
+    wand_contiguous: bool = True,
 ) -> tuple[Image.Image | None, MaskStudioState, str]:
     """Handle click on the preview image, scale coordinates, and update positive/negative set."""
     st = ensure_state(state)
@@ -840,6 +860,24 @@ def on_preview_click(
     x, y = mask_ops.scale_click_coords(raw_x, raw_y, display_size=display_size, orig_size=(orig_w, orig_h))
 
     is_exclude = "Exclude" in (click_mode or "") or "除外" in (click_mode or "")
+    is_wand = "Magic Wand" in (click_mode or "") or "マジックワンド" in (click_mode or "")
+
+    if is_wand:
+        st.push_history()
+        wand_mask = mask_ops.magic_wand_mask(
+            st.original_image,
+            (x, y),
+            tolerance=float(wand_tolerance),
+            contiguous=bool(wand_contiguous),
+        )
+        if is_exclude:
+            st.neg_click_masks.append(wand_mask)
+            mode_str = t("Magic Wand: Exclude")
+        else:
+            st.pos_click_masks.append(wand_mask)
+            mode_str = t("Magic Wand: Add")
+        preview = recompute_and_render(st, record_history=False)
+        return preview, st, t("status.wand_applied", mode=mode_str, x=x, y=y, tol=int(round(wand_tolerance)))
 
     if st.refine_mode:
         label = 0 if is_exclude else 1
@@ -1212,6 +1250,25 @@ def on_edge_smooth_change(
     return preview, st, t("status.edge_smooth_applied", px=st.edge_smooth_px)
 
 
+def on_alpha_matting_change(
+    radius: int,
+    state: MaskStudioState | None,
+    *,
+    record_history: bool = True,
+) -> tuple[Image.Image | None, MaskStudioState, str]:
+    """Apply fast Trimap-based Alpha Matting (`radius > 0`) to the output/preview mask."""
+    st = ensure_state(state)
+    new_r = max(0, int(radius))
+    if st.original_image is None:
+        st.alpha_matting_radius = new_r
+        return None, st, t("status.no_image")
+    if record_history and new_r != st.alpha_matting_radius and st.final_mask is not None:
+        st.push_history()
+    st.alpha_matting_radius = new_r
+    preview = _render_state_preview(st)
+    return preview, st, t("status.alpha_matting_applied", radius=st.alpha_matting_radius)
+
+
 def _commit_base_mask_transform(
     st: MaskStudioState,
     new_mask: np.ndarray,
@@ -1374,6 +1431,7 @@ def on_clear_mask(
     st.feather_px = 0
     st.edge_refine_radius = 0
     st.edge_smooth_px = 0
+    st.alpha_matting_radius = 0
     w, h = st.original_image.size
     st.final_mask = mask_ops.empty_mask((h, w))
 
@@ -1434,6 +1492,61 @@ def on_send_to_inpaint(
     if has_inpaint_components:
         return msg, payload, gr.update(value=init_rgb), gr.update(value=mask_rgba)
     return msg, payload
+
+
+def on_send_to_img2img(
+    state: MaskStudioState | None,
+    has_img2img_component: bool = False,
+    auto_unload: bool = False,
+) -> tuple[Any, ...]:
+    """Prepare current image (including LaMa-cleaned results) for standard `img2img`."""
+    st = ensure_state(state)
+    if st.original_image is None:
+        msg = t("status.no_image")
+        return (msg, "", gr.update()) if has_img2img_component else (msg, "")
+
+    init_rgb, payload, msg = transfer.build_img2img_transfer_payload(st.original_image)
+    if auto_unload and sam3_backend.is_loaded():
+        sam3_backend.unload_model()
+        w, h = st.original_image.size
+        msg = t("status.sent_to_img2img_unloaded", width=w, height=h)
+    if has_img2img_component:
+        return msg, payload, gr.update(value=init_rgb)
+    return msg, payload
+
+
+def on_lama_clean(
+    state: MaskStudioState | None,
+    dilate_px: int = 4,
+    auto_unload_sam3: bool = False,
+) -> tuple[Image.Image | None, MaskStudioState, Any, int, str]:
+    """Erase the masked region using LaMa Cleaner and set the cleaned image as the active image."""
+    st = ensure_state(state)
+    if st.original_image is None:
+        return None, st, gr.update(), 0, t("status.no_image")
+    if st.final_mask is None or not st.final_mask.any():
+        return _render_state_preview(st), st, gr.update(), st.grow_px, t("status.no_mask")
+
+    if auto_unload_sam3 and sam3_backend.is_loaded():
+        sam3_backend.unload_model()
+
+    w, h = st.original_image.size
+    out_mask = get_output_mask(st)
+    st.push_history()
+    try:
+        cleaned_img = lama_backend.inpaint(
+            st.original_image,
+            out_mask,
+            dilate_px=int(dilate_px),
+        )
+    except Exception as exc:
+        if st.history:
+            st.restore_snapshot(st.history.pop())
+        return _render_state_preview(st), st, gr.update(), st.grow_px, t("status.lama_error", error=str(exc))
+
+    st.original_image = cleaned_img
+    preview = _commit_base_mask_transform(st, mask_ops.empty_mask((h, w)))
+    return preview, st, gr.update(choices=[], value=[]), 0, t("status.lama_applied", width=w, height=h)
 
 
 def on_download_masked_png(

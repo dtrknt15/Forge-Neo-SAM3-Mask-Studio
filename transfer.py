@@ -71,6 +71,17 @@ def build_inpaint_transfer_payload(
     return init_rgb, mask_rgba, payload, msg
 
 
+def build_img2img_transfer_payload(
+    image: Image.Image,
+) -> tuple[Image.Image, str, str]:
+    """Prepare `(init_rgb, payload_json, status_message)` for standard `img2img` transfer."""
+    init_rgb = image.convert("RGB")
+    payload = json.dumps({"image": _pil_to_b64_png(init_rgb)})
+    w, h = init_rgb.size
+    msg = t("status.sent_to_img2img", width=w, height=h)
+    return init_rgb, payload, msg
+
+
 def render_masked_png(
     original_image: Image.Image,
     final_mask: np.ndarray,

@@ -500,3 +500,124 @@ def render_overlay(
                 )
 
     return result
+
+
+def magic_wand_mask(
+    image: Image.Image | np.ndarray,
+    seed_xy: tuple[int, int],
+    tolerance: float = 24.0,
+    contiguous: bool = True,
+) -> np.ndarray:
+    """Select pixels similar in perceptual LAB color to `seed_xy` as a binary uint8 (0/255) mask.
+
+    When `contiguous=True`, only the 4/8-connected component containing `seed_xy` is returned.
+    """
+    if isinstance(image, Image.Image):
+        rgb = np.asarray(image.convert("RGB"), dtype=np.uint8)
+    else:
+        arr = np.asarray(image)
+        if arr.ndim == 2:
+            rgb = np.repeat(arr[..., None], 3, axis=2).astype(np.uint8)
+        else:
+            rgb = arr[..., :3].astype(np.uint8)
+
+    h, w = rgb.shape[:2]
+    sx = max(0, min(w - 1, int(seed_xy[0])))
+    sy = max(0, min(h - 1, int(seed_xy[1])))
+
+    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+    target = lab[sy, sx]
+    dist = np.linalg.norm(lab - target, axis=-1)
+    tol = max(1.0, float(tolerance) * 1.1)
+    selected = (dist <= tol).astype(np.uint8)
+    selected[sy, sx] = 1
+
+    if contiguous:
+        num_labels, labels = cv2.connectedComponents(selected, connectivity=8)
+        if num_labels > 1:
+            seed_label = int(labels[sy, sx])
+            if seed_label > 0:
+                selected = (labels == seed_label).astype(np.uint8)
+
+    return np.where(selected > 0, 255, 0).astype(np.uint8)
+
+
+def apply_alpha_matting(
+    image: Image.Image | np.ndarray,
+    mask: np.ndarray,
+    radius: int = 8,
+    eps: float = 1e-4,
+) -> np.ndarray:
+    """Trimap-based fast alpha matting for fine hair/fur/translucent edges (pure OpenCV+NumPy).
+
+    Builds a trimap (definite FG / definite BG / unknown band of width `radius`), estimates
+    local foreground and background colors in the unknown band via weighted box filtering,
+    projects pixels onto the F-B color line, and refines with an edge-preserving guided pass.
+    """
+    r = int(radius)
+    gm = ensure_grayscale_mask(mask)
+    if r <= 0 or not gm.any():
+        return gm
+
+    if isinstance(image, Image.Image):
+        rgb_u8 = np.asarray(image.convert("RGB"), dtype=np.uint8)
+    else:
+        arr = np.asarray(image)
+        if arr.ndim == 2:
+            rgb_u8 = np.repeat(arr[..., None], 3, axis=2).astype(np.uint8)
+        else:
+            rgb_u8 = arr[..., :3].astype(np.uint8)
+
+    h, w = gm.shape
+    if rgb_u8.shape[:2] != (h, w):
+        rgb_u8 = cv2.resize(rgb_u8, (w, h), interpolation=cv2.INTER_LINEAR)
+
+    bm = ensure_binary_mask(gm)
+    k_erode = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * max(1, r // 2) + 1, 2 * max(1, r // 2) + 1))
+    k_dilate = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    fg_mask = (cv2.erode(bm, k_erode, iterations=1) > 127).astype(np.float32)
+    bg_mask = (cv2.dilate(bm, k_dilate, iterations=1) == 0).astype(np.float32)
+    unknown = (1.0 - fg_mask) * (1.0 - bg_mask)
+
+    if not np.any(unknown > 0.5):
+        return gm
+
+    img_f = rgb_u8.astype(np.float32) / 255.0
+    stat_r = max(5, r * 2 + 1)
+    ksize = (stat_r, stat_r)
+
+    fg_weight = cv2.boxFilter(fg_mask, cv2.CV_32F, ksize) + 1e-6
+    bg_weight = cv2.boxFilter(bg_mask, cv2.CV_32F, ksize) + 1e-6
+
+    fg_color = cv2.boxFilter(img_f * fg_mask[..., None], cv2.CV_32F, ksize) / fg_weight[..., None]
+    bg_color = cv2.boxFilter(img_f * bg_mask[..., None], cv2.CV_32F, ksize) / bg_weight[..., None]
+
+    diff = fg_color - bg_color
+    denom = np.sum(diff * diff, axis=-1) + float(eps)
+    proj = np.sum((img_f - bg_color) * diff, axis=-1) / denom
+    raw_alpha = np.clip(proj, 0.0, 1.0)
+
+    # Blend with original mask alpha where F and B colors are nearly indistinguishable
+    conf = np.clip(np.sum(diff * diff, axis=-1) * 8.0, 0.0, 1.0)
+    orig_alpha = gm.astype(np.float32) / 255.0
+    blended_alpha = raw_alpha * conf + orig_alpha * (1.0 - conf)
+
+    alpha = np.where(fg_mask > 0.5, 1.0, np.where(bg_mask > 0.5, 0.0, blended_alpha)).astype(np.float32)
+
+    # Edge-preserving guided smoothing inside the unknown band
+    guide_gray = cv2.cvtColor(rgb_u8, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
+    gr_r = max(2, r // 2)
+    gk = (2 * gr_r + 1, 2 * gr_r + 1)
+    mean_I = cv2.boxFilter(guide_gray, cv2.CV_32F, gk)
+    mean_p = cv2.boxFilter(alpha, cv2.CV_32F, gk)
+    corr_I = cv2.boxFilter(guide_gray * guide_gray, cv2.CV_32F, gk)
+    corr_Ip = cv2.boxFilter(guide_gray * alpha, cv2.CV_32F, gk)
+    var_I = corr_I - mean_I * mean_I
+    cov_Ip = corr_Ip - mean_I * mean_p
+    a = cov_Ip / (var_I + 1e-3)
+    b = mean_p - a * mean_I
+    q = np.clip(cv2.boxFilter(a, cv2.CV_32F, gk) * guide_gray + cv2.boxFilter(b, cv2.CV_32F, gk), 0.0, 1.0)
+
+    final_alpha = np.where(fg_mask > 0.5, 1.0, np.where(bg_mask > 0.5, 0.0, q))
+    return np.clip(np.round(final_alpha * 255.0), 0, 255).astype(np.uint8)
+
